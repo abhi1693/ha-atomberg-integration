@@ -57,6 +57,20 @@ class AtombergFanEntity(AtombergEntity, FanEntity):
         self._attr_unique_id = self._get_unique_id(Platform.FAN)
         self._attr_name = self._device.name
 
+    async def async_update(self) -> None:
+        """Run an immediate reachability check for an unavailable fan."""
+        if not self.enabled:
+            return
+        monitor = self.coordinator.reconnect
+        if (
+            monitor
+            and self._device in monitor.targets
+            and (not self.available or self.is_on is None)
+        ):
+            await monitor.retry(self._device)
+            return
+        await super().async_update()
+
     @property
     def is_on(self) -> bool | None:
         """Whether the fan is on."""
