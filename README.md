@@ -56,7 +56,7 @@
 - Please note that this integration is designed for the latest series of Atomberg fans and may not work with older models.
 - The integration relies on cloud APIs for initialization (cloud control mode).
 - This integration uses UDP port `5625` for updating the fan state locally, make sure that port is not in use by any other application and that it is not blocked by any firewall.
-- Cloud-control entries poll all fan states once per hour, using at most 24 poll
+- Cloud-control entries poll all fan states every 30 minutes, using at most 48 poll
   calls in any rolling 24-hour window. A persisted integration-wide budget caps
   all cloud traffic at 1000 calls per rolling 24 hours and spaces calls by at
   least 210 ms (below 5 calls/second). Authentication, setup, polling, and
@@ -66,12 +66,12 @@
   persisted under the former 100-call account tier does not unnecessarily keep
   cloud control paused. A fresh provider denial still opens the 24-hour breaker.
 - Successful commands publish their requested state to Home Assistant
-  immediately. Cloud commands schedule one debounced all-fan verification two
+  immediately. Cloud commands schedule one debounced all-fan verification three
   seconds later, so several controls share a single call and Atomberg's
   authoritative state replaces any optimistic mismatch. Confirmed cloud state
   is also persisted for quota-safe startup. UDP updates remain the preferred
   zero-quota low-latency path when broadcasts can reach Home Assistant. Local
-  UDP and network-presence updates do not postpone the fixed hourly cloud poll.
+  UDP and network-presence updates do not postpone the half-hourly cloud poll.
 - Sleep mode and Timer are mutually exclusive on the fan. Enabling either mode
   immediately clears the other mode in Home Assistant from the same acknowledged
   command, without spending an additional API call.
@@ -91,26 +91,63 @@
   immediately mark electrically disconnected fans unavailable even after an
   earlier successful cloud refresh.
 
+### Local commands with cloud verification
+
+Set `ATOMBERG_LOCAL_ONLY=1` on the Home Assistant process to keep the existing
+cloud inventory and entity IDs while sending every command over UDP to port
+5600. This setting overrides cloud control options and blocks API writes even
+if the local address is missing. Use the DNS map below or a matching network
+tracker. Standalone local discovery is optional.
+
+Power, timer and sleep changes request one shared state read after three
+seconds of inactivity. A matching UDP report cancels a speed-only check.
+LED changes alone never request a read. Verification is capped at 150 calls
+per rolling day, in addition to 48 polls and 48 reconnect checks, all within
+the account budget. No command is replayed. A fan with `power_pending` set
+has an optimistic power state. Wait for the flag to clear before claiming
+shutdown. The last known inventory is used during a cloud outage.
+
 ### Wall power recovery
 
 Set `ATOMBERG_PROBE_HOSTS` to a JSON object mapping the exact Atomberg fan
 names to local DNS names, for example `{"Study Fan":"study.fan.home"}`.
 Only offline fans are probed, every three seconds. DNS is resolved again
-on each check. Probe addresses are never used as command destinations.
+on each check. In hybrid mode each command resolves the name again and checks it against the active tracker when available.
 
 When a fan rejoins, its previous motor power is unknown until a fresh reading
 or an explicit command arrives. Simultaneous arrivals share a cloud state
 request. The integration makes at most three attempts per arrival and
 48 reconnect requests per rolling day within the existing 1,000-call cap.
-Normal hourly polling and local state broadcasts continue independently.
+Normal half-hourly polling and local state broadcasts continue independently.
 
 ## Control Methods
 
-This integration supports two control methods. You choose which one to use during setup.
+This integration supports three control methods. You choose which one to use during setup.
 
 ### Cloud API Control
 
 Uses the Atomberg cloud APIs for fan control. Requires an `api_key` and `refresh_token` from the [Atomberg Developer Portal](https://developer.atomberg-iot.com/#overview). Provides full two-way state feedback (speed, power, light, etc.).
+
+### Local UDP Control (no cloud)
+
+Controls fans directly over your LAN. No `api_key` / `refresh_token` needed. Keeps working during Atomberg cloud outages.
+
+Requires fan + Home Assistant on the same LAN/VLAN. Keep inbound UDP `5625` (listener) open in HA, and allow outbound commands to fan port `5600`.
+
+Two related entries:
+
+1. **Local Discovery (UDP)** — background/bootstrap entry. Listens for fan broadcasts and prompts you to add each discovered fan. Not tied to one device.
+2. **Local UDP Device** — per-fan entry created after you confirm a discovery. This is what actually controls the fan.
+
+Setup: Add integration → select **Local Discovery (UDP)** → confirm each discovered fan when prompted.
+
+#### Known limitations — read before switching from Cloud
+
+- **Passive state only, no active polling.** There is no known read-only state query — any probe packet acts as a control command.
+- **Fans stay `unavailable` after HA restart until each fan sends its own broadcast.** The wait is fan-driven, not HA-driven — no timeout can be promised.
+- **Control while `unavailable` works only if the fan IP is already known** (command sent to `:5600`, state resolves on next broadcast). If IP is unknown, the packet is dropped until the first broadcast arrives.
+- **State can lag.** Physical remote / Atomberg app changes appear only on the next broadcast.
+- **No command is sent at startup.** Home Assistant restores each fan's last known state after a restart instead of querying the fan, so fans are never switched on by a restart. Changes made with the remote or the Atomberg app while Home Assistant was down are not reflected until the fan is next controlled from Home Assistant.
 
 ### Infrared (IR) Control
 
@@ -162,6 +199,12 @@ If you want to contribute to this please read the [Contribution guidelines](CONT
 
 - Code template was mainly taken from [@Ludeeus](https://github.com/ludeeus)'s [integration_blueprint][integration_blueprint] template
 - Atomberg IoT Team
+
+## Legal & Disclaimer
+
+This is an independent, third-party integration and is **not affiliated with, endorsed by Atomberg Technologies Pvt. Ltd.** All product and company names (including *Atomberg*, *Renesa*, *Aris*, *Erica*, and *Gorilla*) are trademarks of their respective owners and are used solely for identification and compatibility purposes.
+
+Use of the Atomberg Cloud API is subject to the terms and conditions of the [Atomberg Developer Portal](https://developer.atomberg-iot.com/). This software is provided **"as is"** under the [MIT License](LICENSE), without warranty of any kind. The maintainers assume no liability for any hardware issues, service interruptions, or voided warranties resulting from its use.
 
 
 [integration_blueprint]: https://github.com/ludeeus/integration_blueprint

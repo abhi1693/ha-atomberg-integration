@@ -59,7 +59,7 @@ class CloudQuotaTests(unittest.IsolatedAsyncioTestCase):
         await budget.async_acquire("command")
 
     async def test_polling_cannot_consume_command_reserve(self):
-        """Only 24 of the daily calls may be used by scheduled polling."""
+        """Only 48 of the daily calls may be used by scheduled polling."""
         budget = create_budget()
         now = time.time()
         budget._calls = [

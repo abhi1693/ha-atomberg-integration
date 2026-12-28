@@ -8,8 +8,8 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.device_registry import DeviceInfo
-from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.restore_state import RestoredExtraData, RestoreEntity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util.dt import utcnow
 
@@ -31,6 +31,16 @@ from .device import (
     AtombergDevice,
 )
 
+RESTORABLE_STATE_KEYS = (
+    ATTR_POWER,
+    ATTR_LED,
+    ATTR_SLEEP,
+    ATTR_SPEED,
+    ATTR_TIMER_HOURS,
+    ATTR_BRIGHTNESS,
+    ATTR_LIGHT_MODE,
+)
+
 _EntityT = TypeVar("_EntityT", bound="AtombergEntity")
 
 
@@ -50,7 +60,7 @@ async def platform_async_setup_entry(
     )
 
 
-class AtombergEntity(CoordinatorEntity, Entity):
+class AtombergEntity(CoordinatorEntity, RestoreEntity):
     """Atomberg base entity."""
 
     def __init__(
@@ -102,7 +112,7 @@ class AtombergEntity(CoordinatorEntity, Entity):
                 self.update_ha_state_if_required()
             return
 
-        if self.coordinator.data["device_id"] != self._device.id:
+        if self.coordinator.data.get("device_id") != self._device.id:
             return
 
         state = {}
@@ -142,10 +152,13 @@ class AtombergEntity(CoordinatorEntity, Entity):
 
                 state[ATTR_LIGHT_MODE] = light_mode
 
+        if state:
+            self.coordinator.async_received_state(self._device, state)
         if not state and not self._device.state[ATTR_IS_ONLINE]:
             # An identity-only broadcast proves presence, not motor power.
             state[ATTR_POWER] = None
-            self.coordinator.reconnect.arrived(self._device)
+            if self.coordinator.reconnect:
+                self.coordinator.reconnect.arrived(self._device)
         self._device.update_state({**state, ATTR_IS_ONLINE: True})
         self._device.update_ip_address(self.coordinator.data.get("ip_address"))
         self._device.update_last_seen(utcnow().timestamp())
@@ -161,3 +174,26 @@ class AtombergEntity(CoordinatorEntity, Entity):
     def publish_command_state(self) -> None:
         """Publish state acknowledged by a successful device command."""
         self.coordinator.async_publish_device_state(self._device)
+
+    @property
+    def extra_restore_state_data(self) -> RestoredExtraData:
+        """Persist the last known device state.
+
+        The fans only report their state after a command is sent and offer no
+        read-only query, so the last known state is restored on startup instead.
+        """
+        state = self._device.state
+        return RestoredExtraData(
+            {key: state[key] for key in RESTORABLE_STATE_KEYS if key in state}
+        )
+
+    async def async_added_to_hass(self) -> None:
+        """Run when entity is added to hass."""
+        await super().async_added_to_hass()
+
+        if self.coordinator.api is not None:
+            return
+        # Restore the last known state until the fan reports a real one
+        if (extra_data := await self.async_get_last_extra_data()) is not None:
+            if self._device.restore_state(extra_data.as_dict()):
+                self._attr_device_state = self._device.state
