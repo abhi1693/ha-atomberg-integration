@@ -63,6 +63,11 @@ class AtombergFanEntity(AtombergEntity, FanEntity):
         return self.device_state[ATTR_POWER]
 
     @property
+    def extra_state_attributes(self):
+        """Expose unconfirmed power so shutdown automations can wait."""
+        return {"power_pending": self.device_state.get("power_pending", False)}
+
+    @property
     def speed_count(self) -> int:
         """Return the number of speeds the fan supports."""
         return len(ORDERED_FAN_SPEEDS)

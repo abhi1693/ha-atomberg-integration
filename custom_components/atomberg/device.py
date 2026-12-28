@@ -1,8 +1,11 @@
 """Device as wrapper for Atomberg Cloud APIs."""
 
+import asyncio
 import json
+import os
 import socket
 from copy import deepcopy
+from ipaddress import IPv4Address
 from logging import getLogger
 from typing import Any
 
@@ -10,6 +13,7 @@ from homeassistant.components.light import ATTR_BRIGHTNESS
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import STATE_HOME
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import format_mac
 
 from .api import AtombergCloudAPI, CloudApiQuotaExceeded
@@ -41,25 +45,36 @@ TIMER_MAPPING = [
 ]
 
 
+def local_commands_only() -> bool:
+    """Whether this installation forbids cloud writes."""
+    return os.environ.get("ATOMBERG_LOCAL_ONLY") == "1"
+
+
 class AtombergDevice:
     """Atomberg device."""
 
     def __init__(
         self,
         data: dict[str, Any],
-        api: AtombergCloudAPI,
+        api: AtombergCloudAPI | None,
         hass: HomeAssistant,
         config_entry: ConfigEntry = None,
     ) -> None:
         """Init Atomberg device."""
         self._device_id = data["device_id"]
-        self._color = data["color"]
+        self._color = data.get("color")
         self._series = data["series"]
-        self._model = data["model"]
+        self._model = data.get("model", "Atomberg Fan")
         self._name = data["name"]
         self._api = api
         self._hass = hass
         self._state: dict = data["state"]
+        self._state_confirmed = api is not None
+        self.host = json.loads(os.environ.get("ATOMBERG_PROBE_HOSTS", "{}")).get(
+            self.name
+        )
+        self.sent = {}
+
         self._last_seen: int = None
         self._ip_addr: str = data.get("ip_address")
         self._options = config_entry.options if config_entry else {}
@@ -148,6 +163,37 @@ class AtombergDevice:
 
     async def _async_send_command(self, command: dict) -> bool:
         """Send command to the device."""
+        if self._api is None or local_commands_only():
+            if self._api is not None:
+                self._resolve_ip_address()
+                if self.host:
+                    try:
+                        async with asyncio.timeout(2):
+                            addresses = await asyncio.get_running_loop().getaddrinfo(
+                                self.host.rstrip(".") + ".", None, family=socket.AF_INET
+                            )
+                        address = IPv4Address(addresses[0][4][0])
+                    except (OSError, TimeoutError, IndexError) as err:
+                        raise HomeAssistantError("Fan DNS lookup failed") from err
+                    if (
+                        not address.is_private
+                        or address.is_loopback
+                        or address.is_link_local
+                    ):
+                        raise HomeAssistantError("Invalid local fan address")
+                    if self.ip_address and self.ip_address != str(address):
+                        raise HomeAssistantError("Fan DNS and tracker disagree")
+                    self.update_ip_address(str(address))
+            if not self.ip_address:
+                raise HomeAssistantError("No local address for fan")
+            if not self._send_local_command(command):
+                raise HomeAssistantError("Fan UDP command could not be sent")
+            self._last_command_used_cloud = False
+            if self._api is not None:
+                self.sent.update(command)
+                if ATTR_POWER in command:
+                    self.update_state({"power_pending": True})
+            return True
         self._resolve_ip_address()
         use_cloud = self._options.get(CONF_USE_CLOUD_CONTROL, True)
         if not use_cloud and self.ip_address:
@@ -223,6 +269,11 @@ class AtombergDevice:
         power_used_cloud = self.last_command_used_cloud
         self.update_state(power_cmd)
         speed_cmd = {ATTR_SPEED: value}
+        if local_commands_only() or self._api is None:
+            # Keep power and speed together on the same resolved endpoint.
+            if self._send_local_command(speed_cmd):
+                self.update_state(speed_cmd)
+            return True
         if not await self._async_send_command(speed_cmd):
             self._last_command_used_cloud = power_used_cloud
             return True
@@ -308,4 +359,13 @@ class AtombergDevice:
 
     def update_state(self, new_state: dict):
         """Update states."""
+        if new_state.keys() - {ATTR_IS_ONLINE}:
+            self._state_confirmed = True
         self._state.update(new_state)
+
+    def restore_state(self, saved_state: dict) -> bool:
+        """Restore a previously saved state unless a real one is already known."""
+        if self._state_confirmed or not saved_state:
+            return False
+        self._state.update(saved_state)
+        return True

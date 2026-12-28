@@ -82,7 +82,9 @@ class ReconnectMonitor:
                 return
             for device, reply in zip(offline, replies, strict=True):
                 if reply is True and not device.state["is_online"]:
-                    device.update_state({"is_online": True, "power": None})
+                    device.update_state(
+                        {"is_online": True, "power": None, "power_pending": False}
+                    )
                     self.arrived(device)
             if self.pending:
                 self.publish()

@@ -254,7 +254,9 @@ class QuotaFallbackTests(unittest.IsolatedAsyncioTestCase):
         coordinator._async_handle_tracker_state(event)
 
         device.update_ip_address.assert_called_once_with(OFFICE_IP)
-        device.update_state.assert_called_once_with({"is_online": True, "power": None})
+        device.update_state.assert_called_once_with(
+            {"is_online": True, "power": None, "power_pending": False}
+        )
         coordinator.reconnect.arrived.assert_called_once_with(device)
         coordinator.async_set_local_updated_data.assert_called_once_with(
             {

@@ -3,6 +3,7 @@
 import asyncio
 import datetime as dt
 import functools
+import os
 import time
 from copy import deepcopy
 from logging import getLogger
@@ -21,7 +22,8 @@ from .const import CLOUD_CALL_BUDGET, DEVICE_CACHE, DOMAIN
 _LOGGER = getLogger(__name__)
 
 CLOUD_CALL_LIMIT = 1000
-CLOUD_POLL_CALL_LIMIT = 24
+CLOUD_POLL_CALL_LIMIT = 48
+CLOUD_VERIFY_CALL_LIMIT = 150
 CLOUD_RECONNECT_CALL_LIMIT = 48
 CLOUD_CALL_WINDOW = dt.timedelta(hours=24)
 CLOUD_MIN_CALL_INTERVAL = 0.21
@@ -32,7 +34,7 @@ STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.cloud_api_calls_v2"
 DEVICE_CACHE_STORAGE_KEY = f"{DOMAIN}.devices"
 
-CloudCallType = Literal["auth", "setup", "poll", "command", "reconnect"]
+CloudCallType = Literal["auth", "setup", "poll", "command", "reconnect", "verify"]
 
 SUPPORTED_SERIES = [
     "R1",
@@ -71,7 +73,8 @@ class AtombergCloudCallBudget:
             for call in calls
             if isinstance(call, dict)
             and isinstance(call.get("timestamp"), (int, float))
-            and call.get("kind") in {"auth", "setup", "poll", "command", "reconnect"}
+            and call.get("kind")
+            in {"auth", "setup", "poll", "command", "reconnect", "verify"}
         ]
         blocked_until = stored.get("blocked_until")
         self._blocked_until = (
@@ -117,10 +120,17 @@ class AtombergCloudCallBudget:
             ):
                 raise CloudApiQuotaExceeded("Daily reconnect check limit reached")
 
+            if (
+                kind == "verify"
+                and sum(c["kind"] == kind for c in self._calls)
+                >= CLOUD_VERIFY_CALL_LIMIT
+            ):
+                raise CloudApiQuotaExceeded("Daily verification limit reached")
+
             poll_calls = sum(call["kind"] == "poll" for call in self._calls)
             if kind == "poll" and poll_calls >= CLOUD_POLL_CALL_LIMIT:
                 raise CloudPollQuotaExceeded(
-                    "Atomberg cloud polling allocation of 24 calls per 24 hours "
+                    "Atomberg cloud polling allocation of 48 calls per 24 hours "
                     "has been reached"
                 )
 
@@ -278,6 +288,8 @@ class AtombergCloudAPI:
         call_type: CloudCallType = "setup",
     ) -> Response:
         """Make a request."""
+        if method != "GET" and os.environ.get("ATOMBERG_LOCAL_ONLY") == "1":
+            raise HomeAssistantError("Atomberg cloud writes are disabled")
         headers_base = {
             "X-API-Key": self._api_key,
         }
@@ -301,7 +313,10 @@ class AtombergCloudAPI:
                 )
             case _:
                 func = functools.partial(
-                    requests.get, full_url, headers=dict(headers_base, **headers_extra)
+                    requests.get,
+                    full_url,
+                    headers=dict(headers_base, **headers_extra),
+                    timeout=8,
                 )
 
         resp = await self._hass.async_add_executor_job(func)
@@ -372,7 +387,7 @@ class AtombergCloudAPI:
     async def async_get_device_state(
         self,
         device_ids: list[str] | None = None,
-        call_type: Literal["setup", "poll", "command", "reconnect"] = "poll",
+        call_type: Literal["setup", "poll", "command", "reconnect", "verify"] = "poll",
     ) -> list[dict] | None:
         """Get state of all/single device(s)."""
         resp = await self.async_make_request(
