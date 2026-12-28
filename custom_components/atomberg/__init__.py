@@ -8,6 +8,7 @@ from homeassistant.config_entries import SOURCE_INTEGRATION_DISCOVERY, ConfigEnt
 from homeassistant.const import CONF_API_KEY, STATE_HOME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import format_mac
@@ -33,6 +34,8 @@ from .const import (
 from .coordinator import AtombergDataUpdateCoordinator
 from .device import local_commands_only
 from .udp_listener import DISCOVERY_CALLBACK_KEY, UDPListener
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _LOGGER = getLogger(__name__)
 
