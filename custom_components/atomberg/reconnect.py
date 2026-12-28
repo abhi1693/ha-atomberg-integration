@@ -39,7 +39,8 @@ class ReconnectMonitor:
         """Register optional local probes and a shared confirmation timer."""
         self.coordinator = coordinator
         self.pending = {}
-        self.busy = False
+        self.lock = asyncio.Lock()
+        self.last_retry = {}
         self.stopped = False
         hosts = json.loads(os.environ.get("ATOMBERG_PROBE_HOSTS", "{}"))
         self.targets = {
@@ -70,27 +71,53 @@ class ReconnectMonitor:
 
     async def tick(self, _now):
         """Check offline devices concurrently without overlapping ticks."""
-        if self.busy or self.stopped:
+        if self.lock.locked() or self.stopped:
             return
-        self.busy = True
-        try:
-            offline = [d for d in self.targets if not d.state["is_online"]]
-            replies = await asyncio.gather(
-                *(reachable(self.targets[d]) for d in offline), return_exceptions=True
-            )
-            if self.stopped:
-                return
-            for device, reply in zip(offline, replies, strict=True):
-                if reply is True and not device.state["is_online"]:
-                    device.update_state(
-                        {"is_online": True, "power": None, "power_pending": False}
-                    )
-                    self.arrived(device)
+        async with self.lock:
+            await self._probe([d for d in self.targets if not d.state["is_online"]])
             if self.pending:
                 self.publish()
                 await self.confirm()
-        finally:
-            self.busy = False
+
+    async def retry(self, device):
+        """Check one fan now without sending UDP commands or spending poll quota."""
+        async with self.lock:
+            if self.stopped or device not in self.targets:
+                return
+            if device.state["is_online"] and device.state.get("power") is not None:
+                return
+            now = asyncio.get_running_loop().time()
+            if now - self.last_retry.get(device, -10) < 3:
+                return
+            self.last_retry[device] = now
+            reached = await self._probe([device], manual=True)
+            if reached and device in self.pending:
+                self.publish()
+                await self.confirm(device)
+
+    async def _probe(self, devices, *, manual=False):
+        replies = await asyncio.gather(
+            *(reachable(self.targets[d]) for d in devices), return_exceptions=True
+        )
+        if self.stopped:
+            return False
+        for device, reply in zip(devices, replies, strict=True):
+            if reply is not True:
+                continue
+            if not device.state["is_online"]:
+                device.update_state(
+                    {"is_online": True, "power": None, "power_pending": False}
+                )
+                self.arrived(device)
+            elif (
+                manual
+                and device.state.get("power") is None
+                and device not in self.pending
+            ):
+                # An earlier automatic check may have exhausted its attempts.
+                self.pending[device] = (object(), 1)
+
+        return any(reply is True for reply in replies)
 
     def publish(self):
         """Update entities without resetting the normal cloud schedule."""
@@ -99,9 +126,11 @@ class ReconnectMonitor:
             coordinator._all_device_states("reconnect")
         )
 
-    async def confirm(self):
+    async def confirm(self, target=None):
         """Only apply readings for the same arrival, still awaiting power."""
-        batch = self.pending.copy()
+        batch = (
+            self.pending.copy() if target is None else {target: self.pending[target]}
+        )
         try:
             states = await self.coordinator.api.async_get_device_state(
                 [d.id for d in batch], call_type="reconnect"

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from custom_components.atomberg.api import CloudApiQuotaExceeded
+from custom_components.atomberg.fan import AtombergFanEntity
 from custom_components.atomberg.reconnect import ReconnectMonitor, reachable
 
 
@@ -23,6 +24,63 @@ class ReconnectTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(
             patch("custom_components.atomberg.reconnect.reachable", return_value=True)
         )
+
+    async def test_forced_update_routes_to_probe(self):
+        """The generic entity refresh goes through the per-device reconnect path."""
+        fan = object.__new__(AtombergFanEntity)
+        fan._device = self.fan
+        fan._attr_device_state = self.fan.state
+        fan.coordinator = self.coordinator
+        self.coordinator.reconnect = self.monitor
+        self.read.return_value = []
+        await fan.async_update()
+        self.read.assert_awaited_once_with(["one"], call_type="reconnect")
+        self.coordinator.async_request_refresh.assert_not_called()
+
+    async def test_manual_retry_only_checks_target(self):
+        """A manual probe cannot wake a fan or consume another fan's attempts."""
+        other = Mock(id="two")
+        self.monitor.arrived(other)
+        self.read.return_value = [
+            {
+                "device_id": "one",
+                "is_online": True,
+                "power": False,
+                "ts_epoch_seconds": 51,
+            }
+        ]
+        await self.monitor.retry(self.fan)
+        self.read.assert_awaited_once_with(["one"], call_type="reconnect")
+        assert self.fan.state["power"] is False
+        assert self.monitor.pending[other][1] == 3
+        self.fan._send_local_command.assert_not_called()
+        self.coordinator.api.async_send_command.assert_not_called()
+
+    async def test_manual_retry_offline(self):
+        """An offline probe costs no cloud calls and duplicate taps are coalesced."""
+        with patch(
+            "custom_components.atomberg.reconnect.reachable", return_value=False
+        ) as ping:
+            await self.monitor.retry(self.fan)
+            await self.monitor.retry(self.fan)
+            ping.assert_awaited_once_with("fan.home")
+        self.read.assert_not_awaited()
+        assert not self.fan.state["is_online"]
+
+    async def test_manual_retry_after_exhaustion(self):
+        """A reachable device with unconfirmed power gets one more fresh read."""
+        self.fan.state.update(is_online=True, power=None)
+        self.read.return_value = [
+            {
+                "device_id": "one",
+                "is_online": True,
+                "power": True,
+                "ts_epoch_seconds": 51,
+            }
+        ]
+        await self.monitor.retry(self.fan)
+        assert self.fan.state["power"] is True
+        assert not self.monitor.pending
 
     async def test_old_power_is_never_published(self):
         """A reply, an offline reading and an old reading cannot resurrect power."""
