@@ -91,6 +91,19 @@
   immediately mark electrically disconnected fans unavailable even after an
   earlier successful cloud refresh.
 
+### Wall power recovery
+
+Set `ATOMBERG_PROBE_HOSTS` to a JSON object mapping the exact Atomberg fan
+names to local DNS names, for example `{"Study Fan":"study.fan.home"}`.
+Only offline fans are probed, every three seconds. DNS is resolved again
+on each check. Probe addresses are never used as command destinations.
+
+When a fan rejoins, its previous motor power is unknown until a fresh reading
+or an explicit command arrives. Simultaneous arrivals share a cloud state
+request. The integration makes at most three attempts per arrival and
+48 reconnect requests per rolling day within the existing 1,000-call cap.
+Normal hourly polling and local state broadcasts continue independently.
+
 ## Control Methods
 
 This integration supports two control methods. You choose which one to use during setup.

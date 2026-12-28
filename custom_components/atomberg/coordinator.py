@@ -15,6 +15,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from .api import AtombergCloudAPI, CloudApiQuotaExceeded, get_device_cache
 from .const import MANUFACTURER
 from .device import AtombergDevice
+from .reconnect import ReconnectMonitor
 from .udp_listener import UDPListener
 
 _LOGGER = getLogger(__name__)
@@ -55,6 +56,9 @@ class AtombergDataUpdateCoordinator(DataUpdateCoordinator):
         self._devices_by_mac = {device.mac: device for device in self.devices}
         self._cancel_command_reconciliation = None
         self._command_revision = 0
+
+        self.reconnect = ReconnectMonitor(self)
+        self.config_entry.async_on_unload(self.reconnect.stop)
 
         # Local broadcasts must not postpone the fixed cloud polling interval.
         self.udp_listener.add_callback(
@@ -171,7 +175,14 @@ class AtombergDataUpdateCoordinator(DataUpdateCoordinator):
             and (ip_address := new_state.attributes.get("ip"))
         )
         device.update_ip_address(ip_address if online else None)
-        device.update_state({"is_online": online})
+        update = {"is_online": online}
+        if online and not device.state["is_online"]:
+            # A network arrival cannot confirm a motor setting from before power loss.
+            update["power"] = None
+            self.reconnect.arrived(device)
+        if not online:
+            self.reconnect.departed(device)
+        device.update_state(update)
         self.async_set_local_updated_data(self._all_device_states("presence"))
 
     @callback

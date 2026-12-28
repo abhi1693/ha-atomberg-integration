@@ -1,7 +1,7 @@
 """Cloud API for Atomberg with persistent provider quota protection."""
 
 import asyncio
-import datetime
+import datetime as dt
 import functools
 import time
 from copy import deepcopy
@@ -22,7 +22,8 @@ _LOGGER = getLogger(__name__)
 
 CLOUD_CALL_LIMIT = 1000
 CLOUD_POLL_CALL_LIMIT = 24
-CLOUD_CALL_WINDOW = datetime.timedelta(hours=24)
+CLOUD_RECONNECT_CALL_LIMIT = 48
+CLOUD_CALL_WINDOW = dt.timedelta(hours=24)
 CLOUD_MIN_CALL_INTERVAL = 0.21
 STORAGE_VERSION = 1
 # The v2 key intentionally starts a fresh rolling window after the account quota
@@ -31,7 +32,7 @@ STORAGE_VERSION = 1
 STORAGE_KEY = f"{DOMAIN}.cloud_api_calls_v2"
 DEVICE_CACHE_STORAGE_KEY = f"{DOMAIN}.devices"
 
-CloudCallType = Literal["auth", "setup", "poll", "command"]
+CloudCallType = Literal["auth", "setup", "poll", "command", "reconnect"]
 
 SUPPORTED_SERIES = [
     "R1",
@@ -70,7 +71,7 @@ class AtombergCloudCallBudget:
             for call in calls
             if isinstance(call, dict)
             and isinstance(call.get("timestamp"), (int, float))
-            and call.get("kind") in {"auth", "setup", "poll", "command"}
+            and call.get("kind") in {"auth", "setup", "poll", "command", "reconnect"}
         ]
         blocked_until = stored.get("blocked_until")
         self._blocked_until = (
@@ -108,6 +109,13 @@ class AtombergCloudCallBudget:
                     "Atomberg cloud API rolling limit of 1000 calls per 24 hours "
                     "has been reached"
                 )
+
+            if (
+                kind == "reconnect"
+                and sum(call["kind"] == kind for call in self._calls)
+                >= CLOUD_RECONNECT_CALL_LIMIT
+            ):
+                raise CloudApiQuotaExceeded("Daily reconnect check limit reached")
 
             poll_calls = sum(call["kind"] == "poll" for call in self._calls)
             if kind == "poll" and poll_calls >= CLOUD_POLL_CALL_LIMIT:
@@ -235,9 +243,7 @@ class AtombergCloudAPI:
                         self._access_token, options={"verify_signature": False}
                     )
                     exp_timestamp = access_token_data["exp"]
-                    exp_datetime = datetime.datetime.fromtimestamp(
-                        exp_timestamp, datetime.UTC
-                    )
+                    exp_datetime = dt.datetime.fromtimestamp(exp_timestamp, dt.UTC)
                     access_token_expired = utcnow() > exp_datetime
                 except jwt.ExpiredSignatureError:
                     access_token_expired = True
@@ -366,7 +372,7 @@ class AtombergCloudAPI:
     async def async_get_device_state(
         self,
         device_ids: list[str] | None = None,
-        call_type: Literal["setup", "poll", "command"] = "poll",
+        call_type: Literal["setup", "poll", "command", "reconnect"] = "poll",
     ) -> list[dict] | None:
         """Get state of all/single device(s)."""
         resp = await self.async_make_request(

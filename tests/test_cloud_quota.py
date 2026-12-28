@@ -10,6 +10,7 @@ import pytest
 from custom_components.atomberg.api import (
     CLOUD_CALL_LIMIT,
     CLOUD_POLL_CALL_LIMIT,
+    CLOUD_RECONNECT_CALL_LIMIT,
     AtombergCloudAPI,
     AtombergCloudCallBudget,
     CloudApiQuotaExceeded,
@@ -45,6 +46,17 @@ class CloudQuotaTests(unittest.IsolatedAsyncioTestCase):
 
         with pytest.raises(CloudApiQuotaExceeded):
             await budget.async_acquire("command")
+
+    async def test_reconnect_limit_preserves_commands(self):
+        """Reconnect checks have their own rolling cap."""
+        budget = create_budget()
+        budget._calls = [
+            {"timestamp": time.time(), "kind": "reconnect"}
+            for _ in range(CLOUD_RECONNECT_CALL_LIMIT)
+        ]
+        with pytest.raises(CloudApiQuotaExceeded):
+            await budget.async_acquire("reconnect")
+        await budget.async_acquire("command")
 
     async def test_polling_cannot_consume_command_reserve(self):
         """Only 24 of the daily calls may be used by scheduled polling."""
