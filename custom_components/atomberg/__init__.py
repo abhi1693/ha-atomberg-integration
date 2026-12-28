@@ -170,6 +170,7 @@ def _add_network_presence(hass: HomeAssistant, devices: dict[str, dict]) -> None
             trackers_by_mac[format_mac(mac)] = ip_address
 
     for device_id, data in devices.items():
+        data["state"]["power"] = None
         if ip_address := trackers_by_mac.get(format_mac(device_id)):
             data["ip_address"] = ip_address
             data["state"]["is_online"] = True

@@ -58,7 +58,7 @@ class AtombergFanEntity(AtombergEntity, FanEntity):
         self._attr_name = self._device.name
 
     @property
-    def is_on(self) -> bool:
+    def is_on(self) -> bool | None:
         """Whether the fan is on."""
         return self.device_state[ATTR_POWER]
 

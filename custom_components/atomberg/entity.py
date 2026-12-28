@@ -142,6 +142,10 @@ class AtombergEntity(CoordinatorEntity, Entity):
 
                 state[ATTR_LIGHT_MODE] = light_mode
 
+        if not state and not self._device.state[ATTR_IS_ONLINE]:
+            # An identity-only broadcast proves presence, not motor power.
+            state[ATTR_POWER] = None
+            self.coordinator.reconnect.arrived(self._device)
         self._device.update_state({**state, ATTR_IS_ONLINE: True})
         self._device.update_ip_address(self.coordinator.data.get("ip_address"))
         self._device.update_last_seen(utcnow().timestamp())

@@ -233,10 +233,11 @@ class QuotaFallbackTests(unittest.IsolatedAsyncioTestCase):
     def test_tracker_update_restores_powered_fan(self):
         """A late UniFi tracker update must restore a cached fan without cloud I/O."""
         coordinator = object.__new__(AtombergDataUpdateCoordinator)
+        coordinator.reconnect = Mock()
         device = Mock()
         device.id = OFFICE_DEVICE_ID
         device.mac = OFFICE_MAC
-        device.state = {"is_online": True, "power": False, "speed": 2}
+        device.state = {"is_online": False, "power": True, "speed": 2}
         coordinator.devices = [device]
         coordinator._devices_by_mac = {OFFICE_MAC: device}
         coordinator.async_set_local_updated_data = Mock()
@@ -253,7 +254,8 @@ class QuotaFallbackTests(unittest.IsolatedAsyncioTestCase):
         coordinator._async_handle_tracker_state(event)
 
         device.update_ip_address.assert_called_once_with(OFFICE_IP)
-        device.update_state.assert_called_once_with({"is_online": True})
+        device.update_state.assert_called_once_with({"is_online": True, "power": None})
+        coordinator.reconnect.arrived.assert_called_once_with(device)
         coordinator.async_set_local_updated_data.assert_called_once_with(
             {
                 "source": "presence",
@@ -264,6 +266,7 @@ class QuotaFallbackTests(unittest.IsolatedAsyncioTestCase):
     def test_tracker_departure_marks_fan_unavailable(self):
         """A UniFi departure must override an earlier available cloud state."""
         coordinator = object.__new__(AtombergDataUpdateCoordinator)
+        coordinator.reconnect = Mock()
         device = Mock()
         device.id = OFFICE_DEVICE_ID
         device.mac = OFFICE_MAC
